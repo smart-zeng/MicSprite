@@ -1,3 +1,9 @@
+// JitPack 会改写多模块 .module 的 component 坐标，Gradle 优先读它就会解析失败。
+// 关掉 Module Metadata，让接入方走正确的 POM。
+tasks.withType<org.gradle.api.publish.tasks.GenerateModuleMetadata>().configureEach {
+    enabled = false
+}
+
 afterEvaluate {
     extensions.configure<org.gradle.api.publish.PublishingExtension>("publishing") {
         publications {
@@ -5,7 +11,7 @@ afterEvaluate {
                 groupId = (findProperty("micspriteGroup") as? String)
                     ?: "com.github.smart-zeng.MicSprite"
                 artifactId = project.name
-                version = (findProperty("micspriteVersion") as? String) ?: "1.0.3"
+                version = (findProperty("micspriteVersion") as? String) ?: "1.0.4"
                 from(components.getByName("release"))
                 pom {
                     name.set(project.name)
