@@ -35,6 +35,21 @@ object MicSpriteConfig {
     @Volatile
     var svgaBakeTimeoutMs: Long = 10_000L
 
+    /**
+     * 同时进行的解码/烘焙数量。下载仍走 IO，不受这个值限制。
+     * 单核为 1；多核会留一核给界面和 GL，上限 4。
+     */
+    @JvmStatic
+    @Volatile
+    var bakeParallelism: Int = defaultBakeParallelism()
+
+    @JvmStatic
+    fun defaultBakeParallelism(): Int {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        if (cores <= 1) return 1
+        return (cores - 1).coerceAtMost(4)
+    }
+
     @JvmStatic
     @Volatile
     var cacheVersion: Int = 1

@@ -18,6 +18,7 @@ import kotlin.math.min
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -41,6 +42,22 @@ object MicSpriteBaker {
             MicSpriteConfig.logger.w("headwear bake scope", error)
         },
     )
+
+    private val bakeDispatcherLock = Any()
+    private var cachedBakeParallelism = -1
+    private var cachedBakeDispatcher: CoroutineDispatcher = Dispatchers.Default
+
+    /** SVGA / PAG / GIF 共用，限制同时解码烘焙的数量。 */
+    fun bakeDispatcher(): CoroutineDispatcher {
+        val parallelism = MicSpriteConfig.bakeParallelism.coerceAtLeast(1)
+        synchronized(bakeDispatcherLock) {
+            if (parallelism != cachedBakeParallelism) {
+                cachedBakeDispatcher = Dispatchers.Default.limitedParallelism(parallelism)
+                cachedBakeParallelism = parallelism
+            }
+            return cachedBakeDispatcher
+        }
+    }
 
     class AtlasLayout(
         val cols: Int,

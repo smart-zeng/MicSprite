@@ -10,7 +10,6 @@ import com.github.smartzeng.micsprite.core.MicSpriteDecoder
 import com.github.smartzeng.micsprite.core.MicSpriteRaster
 import java.io.File
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -38,16 +37,19 @@ class SvgaDecoder : MicSpriteDecoder {
         maxTextureSize: Int,
         frameSizePx: Int,
     ): MicSpriteRaster? {
-        val entity = try {
-            SvgaEntityCache.acquire(context, url)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            MicSpriteConfig.logger.w("svga acquire failed: $url", error)
-            null
-        } ?: return null
-        return try {
-            withContext(bakeDispatcher) {
+        if (needsLocalFile(url) && MicSpriteBaker.materialize(context, url) == null) {
+            return null
+        }
+        return withContext(MicSpriteBaker.bakeDispatcher()) {
+            val entity = try {
+                SvgaEntityCache.acquire(context, url, frameSizePx)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                MicSpriteConfig.logger.w("svga acquire failed: $url", error)
+                null
+            } ?: return@withContext null
+            try {
                 try {
                     withTimeout(MicSpriteConfig.svgaBakeTimeoutMs) {
                         rasterize(entity, maxTextureSize, frameSizePx)
@@ -56,9 +58,9 @@ class SvgaDecoder : MicSpriteDecoder {
                     MicSpriteConfig.logger.w("svga rasterize timeout: $url", error)
                     null
                 }
+            } finally {
+                SvgaEntityCache.release(url, frameSizePx)
             }
-        } finally {
-            SvgaEntityCache.release(url)
         }
     }
 
@@ -84,6 +86,11 @@ class SvgaDecoder : MicSpriteDecoder {
         }
     }
 
+    private fun needsLocalFile(url: String): Boolean {
+        return url.startsWith("http://") || url.startsWith("https://") ||
+            url.startsWith("file:") || url.startsWith("/")
+    }
+
     private fun localFile(url: String): File? {
         val path = when {
             url.startsWith("file:") -> {
@@ -97,8 +104,6 @@ class SvgaDecoder : MicSpriteDecoder {
     }
 
     private companion object {
-        private val bakeDispatcher = Dispatchers.Default.limitedParallelism(1)
-
         private val clearedField = SVGADrawable::class.java.getDeclaredField("cleared").apply {
             isAccessible = true
         }

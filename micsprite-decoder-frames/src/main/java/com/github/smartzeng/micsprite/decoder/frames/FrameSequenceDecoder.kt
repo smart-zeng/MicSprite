@@ -2,8 +2,8 @@ package com.github.smartzeng.micsprite.decoder.frames
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import com.github.penfeizhou.animation.decode.FrameSeqDecoder
 import com.github.penfeizhou.animation.gif.decode.GifDecoder
 import com.github.penfeizhou.animation.loader.FileLoader
@@ -13,8 +13,8 @@ import com.github.smartzeng.micsprite.core.MicSpriteConfig
 import com.github.smartzeng.micsprite.core.MicSpriteDecoder
 import com.github.smartzeng.micsprite.core.MicSpriteRaster
 import java.io.File
+import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 
@@ -53,11 +53,12 @@ class FrameSequenceDecoder : MicSpriteDecoder {
         frameSizePx: Int,
         gif: Boolean,
     ): MicSpriteRaster? {
-        return withContext(bakeDispatcher) {
+        return withContext(MicSpriteBaker.bakeDispatcher()) {
+            val sampleSize = desiredSampleSize(file, frameSizePx)
             val decoder: FrameSeqDecoder<*, *> = if (gif) {
-                GifDecoder(FileLoader(file.absolutePath), null)
+                SizedGifDecoder(file).also { it.applySampleSize(sampleSize) }
             } else {
-                WebPDecoder(FileLoader(file.absolutePath), null)
+                SizedWebPDecoder(file).also { it.applySampleSize(sampleSize) }
             }
             try {
                 // getFrameBitmap 结束会 innerStop() 并清空 frames。
@@ -117,7 +118,7 @@ class FrameSequenceDecoder : MicSpriteDecoder {
         maxTextureSize: Int,
         frameSizePx: Int,
     ): MicSpriteRaster? {
-        return withContext(bakeDispatcher) {
+        return withContext(MicSpriteBaker.bakeDispatcher()) {
             val movie = android.graphics.Movie.decodeFile(file.absolutePath)
             if (movie == null || movie.width() <= 0 || movie.height() <= 0) {
                 MicSpriteConfig.logger.w(
@@ -128,6 +129,13 @@ class FrameSequenceDecoder : MicSpriteDecoder {
             val duration = movie.duration().coerceAtLeast(1)
             val fps = 12
             val total = ((duration / 1000f) * fps).roundToInt().coerceIn(1, 48)
+            val movieW = movie.width().coerceAtLeast(1)
+            val movieH = movie.height().coerceAtLeast(1)
+            val scale = min(frameSizePx.toFloat() / movieW, frameSizePx.toFloat() / movieH)
+            val drawW = movieW * scale
+            val drawH = movieH * scale
+            val left = (frameSizePx - drawW) / 2f
+            val top = (frameSizePx - drawH) / 2f
             MicSpriteBaker.buildStrip(
                 totalFrames = total,
                 originalFps = fps,
@@ -136,20 +144,11 @@ class FrameSequenceDecoder : MicSpriteDecoder {
             ) { src, canvas ->
                 val time = if (total <= 1) 0 else src * duration / total
                 movie.setTime(time)
-                // 不引入 core-ktx，与库内其它 Bitmap.createBitmap 保持一致。
-                @Suppress("UseKtx")
-                val frame = Bitmap.createBitmap(
-                    movie.width().coerceAtLeast(1),
-                    movie.height().coerceAtLeast(1),
-                    Bitmap.Config.ARGB_8888,
-                )
-                frame.eraseColor(Color.TRANSPARENT)
-                movie.draw(Canvas(frame), 0f, 0f)
-                try {
-                    MicSpriteBaker.drawFitCenter(canvas, frame, frameSizePx)
-                } finally {
-                    frame.recycle()
-                }
+                val checkpoint = canvas.save()
+                canvas.translate(left, top)
+                canvas.scale(scale, scale)
+                movie.draw(canvas, 0f, 0f)
+                canvas.restoreToCount(checkpoint)
             }
         }
     }
@@ -176,7 +175,30 @@ class FrameSequenceDecoder : MicSpriteDecoder {
         return File(path).takeIf { it.isFile }
     }
 
-    private companion object {
-        private val bakeDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private fun desiredSampleSize(file: File, frameSizePx: Int): Int {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        val srcW = options.outWidth
+        val srcH = options.outHeight
+        val target = frameSizePx.coerceAtLeast(1)
+        if (srcW <= 0 || srcH <= 0) return 1
+        val ratio = min(srcW / target, srcH / target)
+        var sample = 1
+        while (sample * 2 <= ratio) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private class SizedGifDecoder(file: File) : GifDecoder(FileLoader(file.absolutePath), null) {
+        fun applySampleSize(sample: Int) {
+            if (sample > 1) sampleSize = sample
+        }
+    }
+
+    private class SizedWebPDecoder(file: File) : WebPDecoder(FileLoader(file.absolutePath), null) {
+        fun applySampleSize(sample: Int) {
+            if (sample > 1) sampleSize = sample
+        }
     }
 }

@@ -21,45 +21,50 @@ internal object SvgaEntityCache {
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true)
 
-    suspend fun acquire(context: Context, url: String): SVGAVideoEntity? {
+    suspend fun acquire(context: Context, url: String, frameSizePx: Int): SVGAVideoEntity? {
+        val key = cacheKey(url, frameSizePx)
         synchronized(lock) {
-            entries[url]?.let { entry ->
+            entries[key]?.let { entry ->
                 entry.refs++
                 MicSpriteConfig.logger.i("entity cache hit refs=${entry.refs}")
                 return entry.entity
             }
         }
         val started = SystemClock.elapsedRealtime()
-        val entity = decode(context.applicationContext, url)
+        val entity = decode(context.applicationContext, url, frameSizePx)
         if (entity == null) {
             MicSpriteConfig.logger.w("decode failed ${SystemClock.elapsedRealtime() - started}ms $url")
             return null
         }
         MicSpriteConfig.logger.i(
             "decode done ${SystemClock.elapsedRealtime() - started}ms frames=${entity.frames} " +
-                "${entity.videoSize.width.toInt()}x${entity.videoSize.height.toInt()} fps=${entity.FPS}",
+                "${entity.videoSize.width.toInt()}x${entity.videoSize.height.toInt()} " +
+                "frameSize=$frameSizePx fps=${entity.FPS}",
         )
         return synchronized(lock) {
-            val existing = entries[url]
+            val existing = entries[key]
             if (existing != null) {
                 entity.clear()
                 existing.refs++
                 existing.entity
             } else {
-                entries[url] = Entry(entity, 1)
+                entries[key] = Entry(entity, 1)
                 evictIdle()
                 entity
             }
         }
     }
 
-    fun release(url: String) {
+    fun release(url: String, frameSizePx: Int) {
+        val key = cacheKey(url, frameSizePx)
         synchronized(lock) {
-            val entry = entries[url] ?: return
+            val entry = entries[key] ?: return
             entry.refs = (entry.refs - 1).coerceAtLeast(0)
             evictIdle()
         }
     }
+
+    private fun cacheKey(url: String, frameSizePx: Int): String = "$url|$frameSizePx"
 
     private fun evictIdle() {
         if (entries.size <= maxIdle) return
@@ -72,8 +77,13 @@ internal object SvgaEntityCache {
         }
     }
 
-    private suspend fun decode(context: Context, url: String): SVGAVideoEntity? {
-        val parser = SVGAParser.shareParser().also { it.init(context) }
+    private suspend fun decode(context: Context, url: String, frameSizePx: Int): SVGAVideoEntity? {
+        // 独立 parser，避免改到 shareParser 的全局 frameSize。
+        val parser = SVGAParser(context).also {
+            it.init(context)
+            val size = frameSizePx.coerceAtLeast(1)
+            it.setFrameSize(size, size)
+        }
         val file = when {
             url.startsWith("http://") || url.startsWith("https://") ||
                 url.startsWith("/") || url.startsWith("file:") -> {

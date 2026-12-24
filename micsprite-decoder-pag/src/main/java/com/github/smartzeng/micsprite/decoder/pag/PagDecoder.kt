@@ -8,7 +8,6 @@ import com.github.smartzeng.micsprite.core.MicSpriteConfig
 import com.github.smartzeng.micsprite.core.MicSpriteDecoder
 import com.github.smartzeng.micsprite.core.MicSpriteRaster
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.libpag.PAGDecoder
 import org.libpag.PAGFile
@@ -26,7 +25,7 @@ class PagDecoder : MicSpriteDecoder {
         frameSizePx: Int,
     ): MicSpriteRaster? {
         val file = MicSpriteBaker.materialize(context, url) ?: return null
-        return withContext(bakeDispatcher) {
+        return withContext(MicSpriteBaker.bakeDispatcher()) {
             val composition = PAGFile.Load(file.absolutePath)
             if (composition == null) {
                 MicSpriteConfig.logger.w("pag load failed file=${file.absolutePath} size=${file.length()}")
@@ -67,9 +66,5 @@ class PagDecoder : MicSpriteDecoder {
                 decoder.release()
             }
         }
-    }
-
-    private companion object {
-        private val bakeDispatcher = Dispatchers.Default.limitedParallelism(1)
     }
 }
