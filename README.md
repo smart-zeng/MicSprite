@@ -25,10 +25,10 @@ repositories {
 
 ```kotlin
 dependencies {
-    implementation("com.github.smart-zeng.MicSprite:micsprite-all:1.0.1")
-    implementation("com.github.smart-zeng.MicSprite:micsprite-compose:1.0.1")
+    implementation("com.github.smart-zeng.MicSprite:micsprite-all:1.0.3")
+    implementation("com.github.smart-zeng.MicSprite:micsprite-compose:1.0.3")
     // 或 View：
-    // implementation("com.github.smart-zeng.MicSprite:micsprite-view:1.0.1")
+    // implementation("com.github.smart-zeng.MicSprite:micsprite-view:1.0.3")
 }
 ```
 
@@ -36,13 +36,13 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("com.github.smart-zeng.MicSprite:micsprite-decoder-svga:1.0.1")
-    implementation("com.github.smart-zeng.MicSprite:micsprite-compose:1.0.1")
+    implementation("com.github.smart-zeng.MicSprite:micsprite-decoder-svga:1.0.3")
+    implementation("com.github.smart-zeng.MicSprite:micsprite-compose:1.0.3")
     // 需要 PAG / GIF / WebP 时再加：
-    // implementation("com.github.smart-zeng.MicSprite:micsprite-decoder-pag:1.0.1")
-    // implementation("com.github.smart-zeng.MicSprite:micsprite-decoder-frames:1.0.1")
+    // implementation("com.github.smart-zeng.MicSprite:micsprite-decoder-pag:1.0.3")
+    // implementation("com.github.smart-zeng.MicSprite:micsprite-decoder-frames:1.0.3")
     // View 壳：
-    // implementation("com.github.smart-zeng.MicSprite:micsprite-view:1.0.1")
+    // implementation("com.github.smart-zeng.MicSprite:micsprite-view:1.0.3")
 }
 ```
 
@@ -238,8 +238,8 @@ MicSpriteDecoderRegistry.register(MyDecoder())
 注册后只依赖：
 
 ```kotlin
-implementation("com.github.smart-zeng.MicSprite:micsprite-core:1.0.1")
-implementation("com.github.smart-zeng.MicSprite:micsprite-compose:1.0.1") // 或 micsprite-view
+implementation("com.github.smart-zeng.MicSprite:micsprite-core:1.0.3")
+implementation("com.github.smart-zeng.MicSprite:micsprite-compose:1.0.3") // 或 micsprite-view
 ```
 
 官方 decoder 与自定义 decoder 可并存；`resolve` 按注册顺序取第一个 `supports(url) == true` 的实现。
