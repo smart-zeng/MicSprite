@@ -11,7 +11,7 @@ afterEvaluate {
                 groupId = (findProperty("micspriteGroup") as? String)
                     ?: "com.github.smart-zeng.MicSprite"
                 artifactId = project.name
-                version = (findProperty("micspriteVersion") as? String) ?: "1.0.5"
+                version = (findProperty("micspriteVersion") as? String) ?: "1.0.6"
                 from(components.getByName("release"))
                 pom {
                     name.set(project.name)
