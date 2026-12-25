@@ -8,7 +8,9 @@ import com.github.smartzeng.micsprite.core.MicSpriteBaker
 import com.github.smartzeng.micsprite.core.MicSpriteConfig
 import java.io.FileInputStream
 import kotlin.coroutines.resume
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 
 internal object SvgaEntityCache {
     private const val maxIdle = 8
@@ -87,7 +89,14 @@ internal object SvgaEntityCache {
         val file = when {
             url.startsWith("http://") || url.startsWith("https://") ||
                 url.startsWith("/") || url.startsWith("file:") -> {
-                MicSpriteBaker.materialize(context, url)
+                try {
+                    withTimeout(MicSpriteConfig.bakeTimeoutMs) {
+                        MicSpriteBaker.materialize(context, url)
+                    }
+                } catch (error: TimeoutCancellationException) {
+                    MicSpriteConfig.logger.w("svga download timeout: $url", error)
+                    null
+                }
             }
             else -> null
         }

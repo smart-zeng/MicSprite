@@ -37,8 +37,16 @@ class SvgaDecoder : MicSpriteDecoder {
         maxTextureSize: Int,
         frameSizePx: Int,
     ): MicSpriteRaster? {
-        if (needsLocalFile(url) && MicSpriteBaker.materialize(context, url) == null) {
-            return null
+        if (needsLocalFile(url)) {
+            val file = try {
+                withTimeout(MicSpriteConfig.bakeTimeoutMs) {
+                    MicSpriteBaker.materialize(context, url)
+                }
+            } catch (error: TimeoutCancellationException) {
+                MicSpriteConfig.logger.w("svga download timeout: $url", error)
+                null
+            }
+            if (file == null) return null
         }
         return withContext(MicSpriteBaker.bakeDispatcher()) {
             val entity = try {

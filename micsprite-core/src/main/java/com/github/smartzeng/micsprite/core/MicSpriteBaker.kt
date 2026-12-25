@@ -36,7 +36,7 @@ object MicSpriteBaker {
     const val backgroundYieldEvery = 8
 
     private val inFlight = ConcurrentHashMap<String, Deferred<MicSpriteFrameStrip?>>()
-    private val downloadMsByUrl = ConcurrentHashMap<String, Long>()
+    private val downloads = ConcurrentHashMap<String, Deferred<File?>>()
     private val bakeScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, error ->
             MicSpriteConfig.logger.w("headwear bake scope", error)
@@ -46,6 +46,10 @@ object MicSpriteBaker {
     private val bakeDispatcherLock = Any()
     private var cachedBakeParallelism = -1
     private var cachedBakeDispatcher: CoroutineDispatcher = Dispatchers.Default
+    private val fitCenterRect = object : ThreadLocal<RectF>() {
+        override fun initialValue(): RectF = RectF()
+    }
+    private val trimPixels = ThreadLocal<IntArray>()
 
     /** SVGA / PAG / GIF 共用，限制同时解码烘焙的数量。 */
     fun bakeDispatcher(): CoroutineDispatcher {
@@ -70,42 +74,65 @@ object MicSpriteBaker {
         if (raw.isEmpty()) return null
         val flightKey =
             "$raw|$maxTextureSize|${MicSpriteConfig.cacheVersion}|${MicSpriteConfig.frameSizePx}"
-        val created = CompletableDeferred<MicSpriteFrameStrip?>()
-        val existing = inFlight.putIfAbsent(flightKey, created)
-        if (existing != null) {
-            val shared = existing.await() ?: return null
-            val cached = MicSpriteStripCache.load(app, raw, maxTextureSize)
-            if (cached != null) return cached
-            if (shared.atlas.isRecycled) return null
-            return shared.retain()
-        }
-        val job = bakeScope.launch {
-            try {
-                val result = if (extensionOf(raw) == "svga") {
-                    bakeOnce(app, raw, maxTextureSize)
-                } else {
-                    withTimeout(MicSpriteConfig.bakeTimeoutMs) { bakeOnce(app, raw, maxTextureSize) }
+        repeat(2) { attempt ->
+            val created = CompletableDeferred<MicSpriteFrameStrip?>()
+            val existing = inFlight.putIfAbsent(flightKey, created)
+            if (existing != null) {
+                val shared = existing.await()
+                takeSharedStrip(app, raw, maxTextureSize, shared)?.let { return it }
+                if (shared == null) return null
+                inFlight.remove(flightKey, existing)
+                if (attempt == 0) {
+                    MicSpriteConfig.logger.i("bake reuse missed recycled atlas, retry: $raw")
+                    return@repeat
                 }
-                created.complete(result)
-            } catch (error: TimeoutCancellationException) {
-                MicSpriteConfig.logger.w("headwear bake timeout: $raw", error)
-                created.complete(null)
-            } catch (error: CancellationException) {
-                created.cancel(error)
-            } catch (error: Throwable) {
-                MicSpriteConfig.logger.w("headwear bake failed: $raw", error)
-                created.complete(null)
-            } finally {
-                inFlight.remove(flightKey, created)
+                return null
             }
-        }
-        job.invokeOnCompletion { cause ->
-            if (cause != null && !created.isCompleted) {
-                created.complete(null)
-                inFlight.remove(flightKey, created)
+            val job = bakeScope.launch {
+                try {
+                    val result = if (extensionOf(raw) == "svga") {
+                        bakeOnce(app, raw, maxTextureSize)
+                    } else {
+                        withTimeout(MicSpriteConfig.bakeTimeoutMs) { bakeOnce(app, raw, maxTextureSize) }
+                    }
+                    created.complete(result)
+                } catch (error: TimeoutCancellationException) {
+                    MicSpriteConfig.logger.w("headwear bake timeout: $raw", error)
+                    created.complete(null)
+                } catch (error: CancellationException) {
+                    created.cancel(error)
+                } catch (error: Throwable) {
+                    MicSpriteConfig.logger.w("headwear bake failed: $raw", error)
+                    created.complete(null)
+                } finally {
+                    inFlight.remove(flightKey, created)
+                }
             }
+            job.invokeOnCompletion { cause ->
+                if (cause != null && !created.isCompleted) {
+                    created.complete(null)
+                    inFlight.remove(flightKey, created)
+                }
+            }
+            return created.await()
         }
-        return created.await()
+        return null
+    }
+
+    private fun takeSharedStrip(
+        context: Context,
+        url: String,
+        maxTextureSize: Int,
+        shared: MicSpriteFrameStrip?,
+    ): MicSpriteFrameStrip? {
+        MicSpriteStripCache.load(context, url, maxTextureSize)?.let { return it }
+        if (shared == null || shared.atlas.isRecycled) return null
+        val held = shared.retain()
+        if (held.atlas.isRecycled) {
+            held.release()
+            return null
+        }
+        return held
     }
 
     private suspend fun bakeOnce(
@@ -129,7 +156,6 @@ object MicSpriteBaker {
             MicSpriteConfig.logger.w("no decoder for $raw")
             return null
         }
-        downloadMsByUrl.remove(raw)
         val decodeAt = SystemClock.elapsedRealtime()
         val raster = try {
             decoder.bake(
@@ -145,10 +171,8 @@ object MicSpriteBaker {
             null
         }
         val bakeMs = SystemClock.elapsedRealtime() - decodeAt
-        val downloadMs = downloadMsByUrl.remove(raw) ?: 0L
-        val decodeMs = (bakeMs - downloadMs).coerceAtLeast(0L)
         MicSpriteConfig.logger.i(
-            "decode ${decodeMs}ms download ${downloadMs}ms ok=${raster != null} $raw",
+            "decode ${bakeMs}ms ok=${raster != null} $raw",
         )
         if (raster == null) {
             MicSpriteConfig.logger.w("decoder bake returned null: $raw")
@@ -264,7 +288,9 @@ object MicSpriteBaker {
         val height = bitmap.height * scale
         val left = (size - width) / 2f
         val top = (size - height) / 2f
-        canvas.drawBitmap(bitmap, null, RectF(left, top, left + width, top + height), null)
+        val dest = fitCenterRect.get() ?: RectF().also { fitCenterRect.set(it) }
+        dest.set(left, top, left + width, top + height)
+        canvas.drawBitmap(bitmap, null, dest, null)
     }
 
     private fun maxCells(maxTextureSize: Int): Int =
@@ -313,6 +339,33 @@ object MicSpriteBaker {
     }
 
     suspend fun download(context: Context, url: String): File? {
+        val app = context.applicationContext
+        val started = SystemClock.elapsedRealtime()
+        readySource(app, url)?.let { cached ->
+            val cost = SystemClock.elapsedRealtime() - started
+            MicSpriteConfig.logger.i("download cache hit ${cost}ms size=${cached.length()} $url")
+            return cached
+        }
+        val created = CompletableDeferred<File?>()
+        val existing = downloads.putIfAbsent(url, created)
+        if (existing != null) return existing.await()
+        bakeScope.launch {
+            try {
+                created.complete(downloadExclusive(app, url))
+            } catch (error: CancellationException) {
+                if (!created.isCompleted) created.complete(null)
+                throw error
+            } catch (error: Throwable) {
+                MicSpriteConfig.logger.w("headwear download failed: $url", error)
+                if (!created.isCompleted) created.complete(null)
+            } finally {
+                downloads.remove(url, created)
+            }
+        }
+        return created.await()
+    }
+
+    private suspend fun downloadExclusive(context: Context, url: String): File? {
         val started = SystemClock.elapsedRealtime()
         val ext = extensionOf(url).ifEmpty { "bin" }
         val cacheDir = MicSpriteConfig.requireFileProvider().cacheDir(context)
@@ -321,7 +374,6 @@ object MicSpriteBaker {
         val done = File(destination.path + ".done")
         if (destination.isFile && destination.length() > 0L && done.isFile) {
             val cost = SystemClock.elapsedRealtime() - started
-            downloadMsByUrl[url] = cost
             MicSpriteConfig.logger.i("download cache hit ${cost}ms size=${destination.length()} $url")
             return destination
         }
@@ -332,7 +384,6 @@ object MicSpriteBaker {
         return try {
             val downloaded = MicSpriteConfig.requireFileProvider().download(context, url, part)
             val cost = SystemClock.elapsedRealtime() - started
-            downloadMsByUrl[url] = cost
             if (!downloaded || !part.isFile || part.length() <= 0L) {
                 MicSpriteConfig.logger.w(
                     "download failed ${cost}ms: $url downloaded=$downloaded exists=${part.isFile} size=${part.length()}",
@@ -358,12 +409,19 @@ object MicSpriteBaker {
             throw error
         } catch (error: Throwable) {
             val cost = SystemClock.elapsedRealtime() - started
-            downloadMsByUrl[url] = cost
             part.delete()
             done.delete()
             MicSpriteConfig.logger.w("headwear download failed ${cost}ms: $url", error)
             null
         }
+    }
+
+    private fun readySource(context: Context, url: String): File? {
+        val ext = extensionOf(url).ifEmpty { "bin" }
+        val cacheDir = MicSpriteConfig.requireFileProvider().cacheDir(context)
+        val destination = File(cacheDir, "headwear-${hash(url)}.$ext")
+        val done = File(destination.path + ".done")
+        return destination.takeIf { it.isFile && it.length() > 0L && done.isFile }
     }
 
     private fun discardSource(context: Context, url: String) {
@@ -410,7 +468,7 @@ object MicSpriteBaker {
     fun trim(url: String, raster: MicSpriteRaster): MicSpriteFrameStrip? {
         val rawAtlas = raster.atlas
         val size = raster.frameSize
-        val pixels = IntArray(size * size)
+        val pixels = trimPixelBuffer(size)
         var firstSolid = -1
         for (index in 0 until raster.frameCount) {
             val col = index % raster.cols
@@ -444,17 +502,21 @@ object MicSpriteBaker {
         size: Int,
     ): Boolean {
         strip.getPixels(pixels, 0, size, offsetX, offsetY, size, size)
-        val step = (size / 8).coerceAtLeast(1)
-        var y = 0
-        while (y < size) {
-            val row = y * size
-            var x = 0
-            while (x < size) {
-                if ((pixels[row + x] ushr 24) > 8) return true
-                x += step
-            }
-            y += step
+        val count = size * size
+        var index = 0
+        while (index < count) {
+            if ((pixels[index] ushr 24) > 8) return true
+            index++
         }
         return false
+    }
+
+    private fun trimPixelBuffer(size: Int): IntArray {
+        val needed = size * size
+        val existing = trimPixels.get()
+        if (existing != null && existing.size >= needed) return existing
+        val created = IntArray(needed)
+        trimPixels.set(created)
+        return created
     }
 }
